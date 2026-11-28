@@ -1,0 +1,6 @@
+{
+  "name": "Portal Asesmen SDM Al-Andalus",
+  "description": "Portal Tes Tulis dan Uji Kemampuan Pegawai serta Calon Pegawai Al-Andalus dengan sistem pengawasan kamera dan layar penuh.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
