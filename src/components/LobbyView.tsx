@@ -9,6 +9,7 @@ import {
   CloudUpload,
   FileText,
   Loader2,
+  LockOpen,
   LogOut,
   Maximize2,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { MasterTest, PegawaiItem, UserSession } from '../types';
 import { AdminPanelModal } from './AdminPanelModal';
+import { UnlockPinModal } from './UnlockPinModal';
 
 interface LobbyViewProps {
   session: UserSession;
@@ -85,6 +87,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   const [isPreparing, setIsPreparing] = useState(false);
   const [prepError, setPrepError] = useState<string | null>(null);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isUnlockPinOpen, setIsUnlockPinOpen] = useState(false);
   const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
   const [isSyncingPending, setIsSyncingPending] = useState(false);
 
@@ -303,6 +306,17 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                   >
                     <BarChart3 className="h-4 w-4" />
                     Laporan Admin SDM
+                  </button>
+                )}
+
+                {isSdmAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setIsUnlockPinOpen(true)}
+                    className="flex-1 sm:flex-none min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100 active:scale-[0.99] transition-all whitespace-nowrap"
+                  >
+                    <LockOpen className="h-4 w-4" />
+                    PIN Buka Kunci
                   </button>
                 )}
 
@@ -649,13 +663,19 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 
       {/* Panel Admin SDM Modal — hanya dirender untuk pegawai unit SDM */}
       {isSdmAdmin && (
-        <AdminPanelModal
-          isOpen={isAdminOpen}
-          onClose={() => setIsAdminOpen(false)}
-          masterTests={masterTests}
-          pegawaiList={pegawaiList}
-          defaultAdminName={session.nama}
-        />
+        <>
+          <AdminPanelModal
+            isOpen={isAdminOpen}
+            onClose={() => setIsAdminOpen(false)}
+            masterTests={masterTests}
+            pegawaiList={pegawaiList}
+            defaultAdminName={session.nama}
+          />
+          <UnlockPinModal
+            isOpen={isUnlockPinOpen}
+            onClose={() => setIsUnlockPinOpen(false)}
+          />
+        </>
       )}
     </div>
   );

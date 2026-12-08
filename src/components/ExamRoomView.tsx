@@ -24,6 +24,10 @@ import {
 } from '../services/headPoseProctor';
 import { enqueuePendingLog } from '../services/pendingLogQueue';
 import {
+  generateLockChallengeCode,
+  verifyUniqueUnlockPin,
+} from '../services/proctorUnlock';
+import {
   captureVideoFrame,
   composeEvidenceCollage,
   formatClockStamp,
@@ -39,7 +43,6 @@ interface ExamRoomViewProps {
   onFinishSuccess: (completedTestId: string, queuedLocally?: boolean) => void;
 }
 
-const PROCTOR_PIN = '123456';
 const MAX_VIOLATIONS = 3;
 const MAX_EVIDENCE_FRAMES = 4;
 const HEAD_TURN_HOLD_MS = 1800; // Menoleh kanan/kiri terus-menerus >= 1,8 detik
@@ -108,7 +111,8 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
   const [livePoseStatus, setLivePoseStatus] = useState<HeadPoseStatus>('center');
   const [poseHoldProgress, setPoseHoldProgress] = useState(0);
 
-  // Unlock PIN state
+  // Unlock PIN state (Kode Kunci unik baru setiap kali layar dikunci)
+  const [lockChallengeCode, setLockChallengeCode] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
 
@@ -295,6 +299,9 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
         playProctorTone('urgent');
         setWarningOverlay(null);
         setWarningMessage(null);
+        setPinInput('');
+        setPinError(null);
+        setLockChallengeCode(generateLockChallengeCode());
         setIsLocked(true);
       } else {
         playProctorTone('warning');
@@ -490,20 +497,26 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
     e.preventDefault();
     setPinError(null);
 
-    if (pinInput.trim() !== PROCTOR_PIN) {
-      setPinError('PIN Pengawas tidak valid. Silakan periksa kembali.');
+    if (!verifyUniqueUnlockPin(lockChallengeCode, pinInput)) {
+      setPinError(
+        'PIN Pembuka tidak sesuai dengan Kode Kunci ini. Minta Admin SDM memasukkan Kode Kunci pada menu PIN Buka Kunci.'
+      );
       return;
     }
 
+    violationDetailsRef.current.push(
+      `${formatClockStamp()} BUKA KUNCI (${lockChallengeCode})`
+    );
     graceUntilRef.current = Date.now() + 3000;
     faceCooldownUntilRef.current = Date.now() + 4500;
     abnormalStartRef.current = null;
     abnormalTypeRef.current = 'center';
     setPoseHoldProgress(0);
     setPinInput('');
+    setLockChallengeCode('');
     setIsLocked(false);
     setWarningMessage(
-      'Layar dibuka kembali oleh Pengawas. Harap menghadap layar dan tetap di mode layar penuh.'
+      'Layar dibuka kembali dengan PIN unik Pengawas. Pelanggaran berikutnya akan memunculkan Kode Kunci baru.'
     );
 
     try {
@@ -970,7 +983,7 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
         </div>
       )}
 
-      {/* Lock Screen Overlay (3+ Violations -> Requires Proctor PIN 123456) */}
+      {/* Lock Screen Overlay (3+ Violations -> Unique Per-Lock Challenge Code & Admin Unlock PIN) */}
       {isLocked && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 backdrop-blur-md p-4"
@@ -978,7 +991,7 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
           aria-modal="true"
           aria-labelledby="lock-screen-title"
         >
-          <div className="w-full max-w-md rounded-2xl border border-red-900/50 bg-slate-900 p-6 sm:p-7 text-white shadow-2xl space-y-6">
+          <div className="w-full max-w-md rounded-2xl border border-red-900/50 bg-slate-900 p-6 sm:p-7 text-white shadow-2xl space-y-5">
             <div className="flex flex-col items-center text-center space-y-3">
               <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-600/20 border border-red-500/40 text-red-400">
                 <Lock className="h-7 w-7" />
@@ -991,14 +1004,25 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
                   Layar Tes Dikunci
                 </h2>
                 <p className="text-sm text-slate-300 leading-relaxed">
-                  Total pelanggaran pengawasan telah mencapai{' '}
+                  Pelanggaran pengawasan telah mencapai{' '}
                   <strong className="font-mono text-red-400">
                     {pindahTabCount} kali
                   </strong>{' '}
-                  (termasuk toleh kanan/kiri: {faceViolationCount}). Panggil
-                  Pengawas untuk memasukkan PIN agar soal dapat dibuka kembali.
+                  (termasuk toleh kanan/kiri: {faceViolationCount}). Sebutkan{' '}
+                  <strong>Kode Kunci</strong> di bawah ini kepada Pengawas / Admin
+                  SDM untuk mendapatkan <strong>PIN Buka sekali pakai</strong>.
                 </p>
               </div>
+            </div>
+
+            {/* Unique Challenge Code Box */}
+            <div className="rounded-xl border border-slate-700 bg-slate-950/90 px-4 py-3.5 text-center space-y-1">
+              <p className="text-[11px] font-medium text-slate-400">
+                Kode Kunci Sesi Ini ({session.nama.split(' ')[0]} · {test.id})
+              </p>
+              <p className="font-mono text-2xl sm:text-3xl font-bold tracking-[0.22em] text-amber-300 select-all tabular-nums">
+                {lockChallengeCode}
+              </p>
             </div>
 
             <form onSubmit={handleUnlockSubmit} className="space-y-4">
@@ -1014,7 +1038,7 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
                   htmlFor="proctor-pin"
                   className="block text-xs font-semibold text-slate-300 mb-1.5"
                 >
-                  PIN Pengawas
+                  PIN Pembuka Unik dari Admin SDM
                 </label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -1022,15 +1046,16 @@ export const ExamRoomView: React.FC<ExamRoomViewProps> = ({
                     id="proctor-pin"
                     type="password"
                     inputMode="numeric"
+                    maxLength={6}
                     value={pinInput}
                     onChange={(e) => {
-                      setPinInput(e.target.value);
+                      setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
                       setPinError(null);
                     }}
-                    placeholder="Masukkan PIN Pengawas"
+                    placeholder="Masukkan 6 digit PIN unik"
                     autoComplete="off"
                     autoFocus
-                    className="w-full min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 pl-10 pr-4 py-3 font-mono text-base tracking-widest text-white placeholder:font-sans placeholder:text-sm placeholder:tracking-normal placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                    className="w-full min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 pl-10 pr-4 py-3 font-mono text-base tracking-[0.25em] text-white placeholder:font-sans placeholder:text-sm placeholder:tracking-normal placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
                   />
                 </div>
               </div>

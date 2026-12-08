@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   KeyRound,
+  LockOpen,
   Minus,
   Plus,
   RefreshCw,
@@ -33,6 +34,7 @@ import type {
   UserSession,
 } from '../types';
 import { AdminPanelModal } from './AdminPanelModal';
+import { UnlockPinModal } from './UnlockPinModal';
 
 interface AdminDashboardViewProps {
   session: UserSession;
@@ -134,6 +136,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isTokenModalOpen, setIsTokenModalOpen] = useState(false);
+  const [isUnlockPinModalOpen, setIsUnlockPinModalOpen] = useState(false);
 
   // Filters: Pegawai
   const [pegawaiSearch, setPegawaiSearch] = useState('');
@@ -701,6 +704,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`}
               />
               {isLoading ? 'Memuat...' : 'Segarkan'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsUnlockPinModalOpen(true)}
+              className="min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs sm:text-sm font-semibold text-amber-900 hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0"
+            >
+              <LockOpen className="h-4 w-4" />
+              PIN Buka Kunci
             </button>
 
             <button
@@ -1757,6 +1769,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         masterTests={masterTests}
         pegawaiList={pegawaiList}
         defaultAdminName={session.nama}
+      />
+
+      {/* Modal Generator PIN Buka Kunci Unik */}
+      <UnlockPinModal
+        isOpen={isUnlockPinModalOpen}
+        onClose={() => setIsUnlockPinModalOpen(false)}
       />
     </div>
   );
