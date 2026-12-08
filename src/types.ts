@@ -53,3 +53,37 @@ export interface SimpanLogPayload {
   jumlah_bukti_foto?: number;
   foto_base64: string;
 }
+
+export interface AdminLogEntry {
+  waktu: string;
+  tipe: string;
+  nama: string;
+  token: string;
+  id_tes: string;
+  nama_tes: string;
+  pindah_tab: number;
+  toleh_wajah: number;
+  total_pelanggaran: number;
+  rincian_pelanggaran: string;
+  jumlah_foto: number;
+  link_bukti: string;
+}
+
+export interface AdminCalonTokenEntry {
+  token: string;
+  nama_calon: string;
+  posisi: string;
+  tes_ditugaskan: string[];
+  status: string;
+  waktu_dibuat: string;
+  admin_pembuat: string;
+}
+
+export interface AdminLaporanResponse {
+  logs: AdminLogEntry[];
+  calon_tokens: AdminCalonTokenEntry[];
+  fetchedAt: string;
+  isLiveFromGas: boolean;
+  needsGasUpdate?: boolean;
+  notice?: string;
+}

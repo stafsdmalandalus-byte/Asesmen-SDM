@@ -4,6 +4,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { AdminDashboardView } from './components/AdminDashboardView';
 import { ExamRoomView } from './components/ExamRoomView';
 import { LobbyView } from './components/LobbyView';
 import { LoginView } from './components/LoginView';
@@ -32,6 +33,8 @@ export default function App() {
   );
 
   const [session, setSession] = useState<UserSession | null>(null);
+  const [adminPin, setAdminPin] = useState('');
+  const [isAdminDashboardOpen, setIsAdminDashboardOpen] = useState(false);
   const [activeExam, setActiveExam] = useState<{
     test: MasterTest;
     stream: MediaStream;
@@ -110,14 +113,20 @@ export default function App() {
     []
   );
 
-  const handleLoginSuccess = (loggedInSession: UserSession) => {
+  const handleLoginSuccess = (
+    loggedInSession: UserSession,
+    verifiedSecret?: string
+  ) => {
     setSession(
       enrichPegawaiSession(loggedInSession, cleansingLookup, masterTests)
     );
+    setAdminPin(verifiedSecret ?? '');
+    setIsAdminDashboardOpen(false);
     syncPendingLogs();
   };
 
   const handleStartExam = (test: MasterTest, stream: MediaStream) => {
+    setIsAdminDashboardOpen(false);
     setActiveExam({ test, stream });
   };
 
@@ -151,6 +160,8 @@ export default function App() {
       activeExam.stream.getTracks().forEach((track) => track.stop());
       setActiveExam(null);
     }
+    setIsAdminDashboardOpen(false);
+    setAdminPin('');
     setSession(null);
   };
 
@@ -191,6 +202,19 @@ export default function App() {
     );
   }
 
+  if (session && isAdminDashboardOpen) {
+    return (
+      <AdminDashboardView
+        session={session}
+        adminPin={adminPin}
+        pegawaiList={pegawaiList}
+        masterTests={masterTests}
+        cleansingLookup={cleansingLookup}
+        onBackToLobby={() => setIsAdminDashboardOpen(false)}
+      />
+    );
+  }
+
   if (session) {
     return (
       <LobbyView
@@ -199,6 +223,7 @@ export default function App() {
         pegawaiList={pegawaiList}
         pendingLogCount={pendingLogCount}
         onSyncPendingLogs={syncPendingLogs}
+        onOpenAdminDashboard={() => setIsAdminDashboardOpen(true)}
         onStartExam={handleStartExam}
         onRefreshStatus={handleRefreshPegawaiStatus}
         onLogout={handleLogout}

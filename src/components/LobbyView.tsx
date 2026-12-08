@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  BarChart3,
   Camera,
   CheckCircle2,
   Clock,
@@ -25,6 +26,7 @@ interface LobbyViewProps {
   pegawaiList: PegawaiItem[];
   pendingLogCount?: number;
   onSyncPendingLogs?: () => Promise<void>;
+  onOpenAdminDashboard?: () => void;
   onStartExam: (test: MasterTest, stream: MediaStream) => void;
   onRefreshStatus?: () => Promise<void>;
   onLogout: () => void;
@@ -72,6 +74,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   pegawaiList,
   pendingLogCount = 0,
   onSyncPendingLogs,
+  onOpenAdminDashboard,
   onStartExam,
   onRefreshStatus,
   onLogout,
@@ -292,14 +295,25 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                   </button>
                 )}
 
+                {isSdmAdmin && onOpenAdminDashboard && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdminDashboard}
+                    className="flex-1 sm:flex-none min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 active:scale-[0.99] transition-all whitespace-nowrap"
+                  >
+                    <BarChart3 className="h-4 w-4" />
+                    Laporan Admin SDM
+                  </button>
+                )}
+
                 {isSdmAdmin && (
                   <button
                     type="button"
                     onClick={() => setIsAdminOpen(true)}
-                    className="flex-1 sm:flex-none min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 active:scale-[0.99] transition-all whitespace-nowrap"
+                    className="flex-1 sm:flex-none min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700 bg-white px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50 active:scale-[0.99] transition-all whitespace-nowrap"
                   >
                     <ShieldCheck className="h-4 w-4" />
-                    Panel Admin SDM
+                    Buat Token Calon
                   </button>
                 )}
               </div>

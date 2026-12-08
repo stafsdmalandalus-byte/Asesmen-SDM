@@ -1,0 +1,797 @@
+/**
+ * Portal Asesmen SDM Yayasan Darul Iman Wattaqwa (Al-Andalus)
+ * - Auto-deteksi nama tab & urutan kolom Spreadsheet yang sudah ada
+ * - Foto bukti kolase disimpan otomatis ke Google Drive (rapi per tanggal)
+ * - Spreadsheet hanya menyimpan teks log + link foto Google Drive (backup ringan)
+ * - Dilengkapi LockService & anti-duplikat untuk ratusan peserta serentak
+ */
+
+// Opsional: isi ID Folder Google Drive tertentu jika ingin folder khusus.
+// Jika kosong "", sistem otomatis membuat folder "Rekaman_Pengawasan_Asesmen_SDM".
+const DRIVE_FOLDER_ID = '';
+const DEFAULT_DRIVE_FOLDER_NAME = 'Rekaman_Pengawasan_Asesmen_SDM';
+const TIMEZONE = 'Asia/Jakarta';
+
+/**
+ * Jalankan 1 kali di editor Apps Script (klik Run) jika belum memberi izin Google Drive.
+ */
+function testOtorisasiDrive() {
+  const folder = getOrCreateRootDriveFolder_();
+  Logger.log('Folder Google Drive siap: ' + folder.getName() + ' | ' + folder.getUrl());
+}
+
+function doGet() {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const pegawai = readMasterPegawai_(ss).map(function (p) {
+      return { nama: p.nama, unit: p.unit };
+    });
+    const masterTes = readMasterTes_(ss);
+
+    return jsonResponse_({
+      status: 'ok',
+      pegawai: pegawai,
+      master_tes: masterTes,
+    });
+  } catch (err) {
+    return jsonResponse_({
+      status: 'error',
+      pesan: 'Gagal memuat data awal: ' + err.message,
+    });
+  }
+}
+
+function doPost(e) {
+  try {
+    const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
+    const req = JSON.parse(rawBody);
+    const action = String(req.action || '').trim();
+
+    if (action === 'loginPegawai') return handleLoginPegawai_(req);
+    if (action === 'loginCalon') return handleLoginCalon_(req);
+    if (action === 'cekStatusPegawai') return handleCekStatusPegawai_(req);
+    if (action === 'generateToken') return handleGenerateToken_(req);
+    if (action === 'simpanLog') return handleSimpanLog_(req);
+
+    return jsonResponse_({
+      status: 'error',
+      pesan: 'Action tidak dikenali: ' + action,
+    });
+  } catch (err) {
+    return jsonResponse_({
+      status: 'error',
+      pesan: 'Terjadi kesalahan server: ' + err.message,
+    });
+  }
+}
+
+/* ========================= AUTO-DETEKSI SHEET ========================= */
+
+function getPegawaiSheet_(ss) {
+  return findSheetByAliases_(
+    ss,
+    ['Data_Pegawai', 'Pegawai', 'Master_Pegawai', 'Daftar_Pegawai'],
+    'pegawai',
+    'calon'
+  );
+}
+
+function getTesSheet_(ss) {
+  return findSheetByAliases_(
+    ss,
+    ['Master_Tes', 'Daftar_Tes', 'Data_Tes', 'Tes'],
+    'tes',
+    'log'
+  );
+}
+
+function getTokenSheet_(ss) {
+  return (
+    findSheetByAliases_(
+      ss,
+      ['Token_Calon', 'Calon_Pegawai', 'Data_Calon', 'Token'],
+      'token',
+      ''
+    ) ||
+    findSheetByAliases_(ss, ['Calon_Pegawai', 'Data_Calon'], 'calon', '')
+  );
+}
+
+function getLogSheet_(ss) {
+  return findSheetByAliases_(
+    ss,
+    ['Log_Pengawasan', 'Log_Tes', 'Log_Asesmen', 'Log_Ujian', 'Log'],
+    'log',
+    ''
+  );
+}
+
+function getCleansingSheet_(ss) {
+  return findSheetByAliases_(ss, ['cleansing', 'Cleansing'], 'cleansing', '');
+}
+
+function findSheetByAliases_(ss, aliases, includeKeyword, excludeKeyword) {
+  const sheets = ss.getSheets();
+  const normalizedAliases = aliases.map(function (a) {
+    return normalizeText_(a);
+  });
+
+  // 1. Cek kecocokan persis (case-insensitive)
+  for (let a = 0; a < normalizedAliases.length; a++) {
+    for (let i = 0; i < sheets.length; i++) {
+      if (normalizeText_(sheets[i].getName()) === normalizedAliases[a]) {
+        return sheets[i];
+      }
+    }
+  }
+
+  // 2. Fallback: cari tab yang mengandung kata kunci tertentu
+  if (includeKeyword) {
+    const inc = normalizeText_(includeKeyword);
+    const exc = excludeKeyword ? normalizeText_(excludeKeyword) : '';
+    for (let i = 0; i < sheets.length; i++) {
+      const name = normalizeText_(sheets[i].getName());
+      if (name.indexOf(inc) >= 0 && (!exc || name.indexOf(exc) < 0)) {
+        return sheets[i];
+      }
+    }
+  }
+
+  return null;
+}
+
+/* ========================= HANDLER ACTIONS ========================= */
+
+function handleLoginPegawai_(req) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const inputNama = String(req.nama || '').trim();
+  const inputPass = String(req.password || '').trim();
+
+  if (!inputNama || !inputPass) {
+    return jsonResponse_({ status: 'error', pesan: 'Nama dan password wajib diisi.' });
+  }
+
+  const list = readMasterPegawai_(ss);
+  const found = list.find(function (p) {
+    return normalizeText_(p.nama) === normalizeText_(inputNama);
+  });
+
+  if (!found || found.password !== inputPass) {
+    return jsonResponse_({
+      status: 'error',
+      pesan: 'Nama pegawai atau password tidak sesuai.',
+    });
+  }
+
+  const tesSelesai = getCompletedTestsForPegawai_(ss, found.nama);
+
+  return jsonResponse_({
+    status: 'ok',
+    tipe: 'Pegawai',
+    nama: found.nama,
+    unit: found.unit,
+    tes_ditugaskan: [],
+    tes_selesai: tesSelesai,
+  });
+}
+
+function handleCekStatusPegawai_(req) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const nama = String(req.nama || '').trim();
+  if (!nama) {
+    return jsonResponse_({ status: 'error', pesan: 'Nama pegawai kosong.' });
+  }
+
+  const tesSelesai = getCompletedTestsForPegawai_(ss, nama);
+  return jsonResponse_({
+    status: 'ok',
+    tes_selesai: tesSelesai,
+  });
+}
+
+function handleLoginCalon_(req) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const inputToken = String(req.token || '').trim().toUpperCase();
+  if (!inputToken) {
+    return jsonResponse_({ status: 'error', pesan: 'Token wajib diisi.' });
+  }
+
+  const sheet = getTokenSheet_(ss);
+  if (!sheet) {
+    return jsonResponse_({ status: 'error', pesan: 'Sheet Token Calon Pegawai tidak ditemukan.' });
+  }
+
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 2) {
+    return jsonResponse_({ status: 'error', pesan: 'Belum ada token calon pegawai.' });
+  }
+
+  const headers = values[0].map(function (h) {
+    return normalizeText_(h);
+  });
+  const colToken = findCol_(headers, ['token', 'kode_token', 'kode'], 0);
+  const colNama = findCol_(headers, ['nama_calon', 'nama lengkap', 'nama'], 1);
+  const colPosisi = findCol_(headers, ['posisi', 'jabatan', 'lamaran', 'unit'], 2);
+  const colTes = findCol_(headers, ['tes_ditugaskan', 'daftar_tes', 'tes'], 3);
+  const colStatus = findCol_(headers, ['status'], -1);
+
+  let matched = null;
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const rowToken = String(row[colToken] || '').trim().toUpperCase();
+    if (rowToken === inputToken) {
+      const statusVal = colStatus >= 0 ? normalizeText_(row[colStatus]) : 'aktif';
+      if (statusVal === 'nonaktif' || statusVal === 'tidak aktif' || statusVal === 'kadaluarsa') {
+        return jsonResponse_({ status: 'error', pesan: 'Token sudah tidak aktif.' });
+      }
+      matched = {
+        token: rowToken,
+        nama: String(row[colNama] || 'Calon Pegawai').trim(),
+        posisi: String(row[colPosisi] || 'Calon Pegawai').trim(),
+        tes_ditugaskan: parseTestList_(row[colTes]),
+      };
+      break;
+    }
+  }
+
+  if (!matched) {
+    return jsonResponse_({
+      status: 'error',
+      pesan: 'Token tidak ditemukan. Periksa kembali token dari Admin SDM.',
+    });
+  }
+
+  const tesSelesai = getCompletedTestsFromLog_(ss, '', matched.token);
+
+  return jsonResponse_({
+    status: 'ok',
+    tipe: 'Calon Pegawai',
+    nama: matched.nama,
+    posisi: matched.posisi,
+    token: matched.token,
+    tes_ditugaskan: matched.tes_ditugaskan,
+    tes_selesai: tesSelesai,
+  });
+}
+
+function handleGenerateToken_(req) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const pin = String(req.pin || '').trim();
+    const namaAdmin = String(req.nama_admin || '').trim();
+    const namaCalon = String(req.nama_calon || '').trim();
+    const posisi = String(req.posisi || '').trim();
+    const tesList = Array.isArray(req.tes_ditugaskan)
+      ? req.tes_ditugaskan.map(function (x) { return String(x).trim().toUpperCase(); }).filter(Boolean)
+      : parseTestList_(req.tes_ditugaskan);
+
+    if (!pin || !namaCalon || !posisi || tesList.length === 0) {
+      return jsonResponse_({
+        status: 'error',
+        pesan: 'PIN, nama calon, posisi, dan minimal 1 tes wajib diisi.',
+      });
+    }
+
+    // Validasi PIN menggunakan password pegawai unit SDM
+    const pegawaiList = readMasterPegawai_(ss);
+    const sdmAdmins = pegawaiList.filter(function (p) {
+      return normalizeText_(p.unit) === 'sdm';
+    });
+
+    const validAdmin = sdmAdmins.find(function (admin) {
+      if (namaAdmin && normalizeText_(admin.nama) === normalizeText_(namaAdmin)) {
+        return admin.password === pin;
+      }
+      return admin.password === pin;
+    });
+
+    if (!validAdmin) {
+      return jsonResponse_({
+        status: 'error',
+        pesan: 'PIN Admin SDM tidak valid. Gunakan password akun pegawai unit SDM.',
+      });
+    }
+
+    let sheet = getTokenSheet_(ss);
+    if (!sheet) {
+      sheet = ss.insertSheet('Token_Calon');
+      sheet.appendRow([
+        'Token',
+        'Nama_Calon',
+        'Posisi',
+        'Tes_Ditugaskan',
+        'Status',
+        'Waktu_Dibuat',
+        'Admin_Pembuat',
+      ]);
+    }
+
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows.length > 0
+      ? rows[0].map(function (h) { return normalizeText_(h); })
+      : [];
+    const colToken = findCol_(headers, ['token', 'kode_token', 'kode'], 0);
+    const colNama = findCol_(headers, ['nama_calon', 'nama lengkap', 'nama'], 1);
+    const colPosisi = findCol_(headers, ['posisi', 'jabatan', 'lamaran', 'unit'], 2);
+    const colTes = findCol_(headers, ['tes_ditugaskan', 'daftar_tes', 'tes'], 3);
+    const colStatus = findCol_(headers, ['status'], 4);
+    const colWaktu = findCol_(headers, ['waktu', 'tanggal', 'created'], 5);
+    const colAdmin = findCol_(headers, ['admin', 'pembuat'], 6);
+
+    const existingTokens = {};
+    for (let i = 1; i < rows.length; i++) {
+      const t = String(rows[i][colToken] || '').trim().toUpperCase();
+      if (t) existingTokens[t] = true;
+    }
+
+    const token = createUniqueToken_(existingTokens);
+    const nowStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+
+    const totalCols = Math.max(headers.length, colAdmin + 1, 5);
+    const newRow = new Array(totalCols).fill('');
+    newRow[colToken] = token;
+    newRow[colNama] = namaCalon;
+    newRow[colPosisi] = posisi;
+    newRow[colTes] = tesList.join(', ');
+    if (colStatus >= 0) newRow[colStatus] = 'Aktif';
+    if (colWaktu >= 0) newRow[colWaktu] = nowStr;
+    if (colAdmin >= 0) newRow[colAdmin] = validAdmin.nama;
+
+    sheet.appendRow(newRow);
+    SpreadsheetApp.flush();
+
+    return jsonResponse_({
+      status: 'ok',
+      token: token,
+      pesan: 'Token berhasil dibuat oleh ' + validAdmin.nama,
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleSimpanLog_(req) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const tipe = String(req.tipe || '').trim();
+    const nama = String(req.nama || '').trim();
+    const token = String(req.token || '').trim().toUpperCase();
+    const idTes = String(req.id_tes || '').trim().toUpperCase();
+    const namaTes = String(req.nama_tes || '').trim();
+    const pindahTab = Number(req.pindah_tab || 0);
+    const pelanggaranWajah = Number(req.pelanggaran_wajah || 0);
+    const totalPelanggaran =
+      req.total_pelanggaran !== undefined
+        ? Number(req.total_pelanggaran)
+        : pindahTab + pelanggaranWajah;
+    const rincianPelanggaran = String(req.rincian_pelanggaran || '').trim();
+    const jumlahBuktiFoto = Number(req.jumlah_bukti_foto || (req.foto_base64 ? 1 : 0));
+    const fotoBase64 = String(req.foto_base64 || '').trim();
+
+    if (!nama || !idTes) {
+      return jsonResponse_({
+        status: 'error',
+        pesan: 'Data nama peserta atau ID tes tidak lengkap.',
+      });
+    }
+
+    const logMeta = ensureLogSheetAndColumns_(ss);
+    const sheet = logMeta.sheet;
+    const cols = logMeta.cols;
+
+    if (isRecentDuplicateLog_(sheet, cols, nama, token, idTes)) {
+      return jsonResponse_({
+        status: 'ok',
+        pesan: 'Log sudah tercatat sebelumnya.',
+      });
+    }
+
+    // Simpan foto kolase ke Google Drive (di luar Spreadsheet)
+    let linkBuktiDrive = '-';
+    if (fotoBase64) {
+      linkBuktiDrive = saveEvidenceImageToDrive_(fotoBase64, nama, idTes);
+    }
+
+    const waktuStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+    const newRow = new Array(logMeta.totalCols).fill('');
+
+    newRow[cols.waktu] = waktuStr;
+    newRow[cols.tipe] = tipe;
+    newRow[cols.nama] = nama;
+    newRow[cols.token] = token;
+    newRow[cols.idTes] = idTes;
+    newRow[cols.namaTes] = namaTes;
+    newRow[cols.pindahTab] = pindahTab;
+    newRow[cols.tolehWajah] = pelanggaranWajah;
+    newRow[cols.totalPelanggaran] = totalPelanggaran;
+    newRow[cols.rincian] = rincianPelanggaran || '-';
+    newRow[cols.jumlahFoto] = jumlahBuktiFoto;
+    newRow[cols.linkFoto] = linkBuktiDrive;
+
+    sheet.appendRow(newRow);
+    SpreadsheetApp.flush();
+
+    return jsonResponse_({
+      status: 'ok',
+      pesan: 'Log & foto bukti berhasil tersimpan.',
+      link_bukti: linkBuktiDrive,
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ========================= GOOGLE DRIVE HELPERS ========================= */
+
+function getOrCreateRootDriveFolder_() {
+  if (DRIVE_FOLDER_ID) {
+    return DriveApp.getFolderById(DRIVE_FOLDER_ID);
+  }
+  const folders = DriveApp.getFoldersByName(DEFAULT_DRIVE_FOLDER_NAME);
+  if (folders.hasNext()) {
+    return folders.next();
+  }
+  return DriveApp.createFolder(DEFAULT_DRIVE_FOLDER_NAME);
+}
+
+function getOrCreateDailySubfolder_(rootFolder) {
+  const dateFolderName = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
+  const existing = rootFolder.getFoldersByName(dateFolderName);
+  if (existing.hasNext()) {
+    return existing.next();
+  }
+  return rootFolder.createFolder(dateFolderName);
+}
+
+function saveEvidenceImageToDrive_(dataUrl, nama, idTes) {
+  try {
+    const cleanBase64 = dataUrl.indexOf(',') >= 0 ? dataUrl.split(',')[1] : dataUrl;
+    const bytes = Utilities.base64Decode(cleanBase64);
+
+    const safeName = String(nama || 'Peserta')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 40);
+    const stamp = Utilities.formatDate(new Date(), TIMEZONE, 'yyyyMMdd_HHmmss');
+    const fileName = stamp + '_' + idTes + '_' + safeName + '.jpg';
+
+    const rootFolder = getOrCreateRootDriveFolder_();
+    const dailyFolder = getOrCreateDailySubfolder_(rootFolder);
+    const blob = Utilities.newBlob(bytes, 'image/jpeg', fileName);
+    const file = dailyFolder.createFile(blob);
+
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (shareErr) {
+      // Tetap lanjut jika kebijakan domain membatasi sharing publik
+    }
+
+    return file.getUrl();
+  } catch (err) {
+    return 'Gagal simpan Drive: ' + err.message;
+  }
+}
+
+/* ========================= SPREADSHEET HELPERS ========================= */
+
+function ensureLogSheetAndColumns_(ss) {
+  const defaultHeaders = [
+    'Waktu',
+    'Tipe',
+    'Nama',
+    'Token',
+    'ID_Tes',
+    'Nama_Tes',
+    'Pindah_Tab',
+    'Link_Bukti_Drive',
+    'Toleh_Wajah',
+    'Total_Pelanggaran',
+    'Rincian_Pelanggaran',
+    'Jumlah_Foto',
+  ];
+
+  let sheet = getLogSheet_(ss);
+  if (!sheet) {
+    sheet = ss.insertSheet('Log_Pengawasan');
+    sheet.appendRow(defaultHeaders);
+  } else if (sheet.getLastRow() === 0) {
+    sheet.appendRow(defaultHeaders);
+  }
+
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const rawHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const headers = rawHeaders.map(function (h) { return normalizeText_(h); });
+
+  function ensureColumn(candidates, labelIfMissing, fallbackIdx) {
+    let idx = findCol_(headers, candidates, -1);
+    if (idx >= 0) return idx;
+    if (fallbackIdx >= 0 && fallbackIdx < headers.length && !headers[fallbackIdx]) {
+      sheet.getRange(1, fallbackIdx + 1).setValue(labelIfMissing);
+      headers[fallbackIdx] = normalizeText_(labelIfMissing);
+      return fallbackIdx;
+    }
+    const newColIdx = headers.length;
+    sheet.getRange(1, newColIdx + 1).setValue(labelIfMissing);
+    headers.push(normalizeText_(labelIfMissing));
+    return newColIdx;
+  }
+
+  const cols = {
+    waktu: ensureColumn(['waktu', 'timestamp', 'tanggal'], 'Waktu', 0),
+    tipe: ensureColumn(['tipe', 'kategori', 'jenis'], 'Tipe', 1),
+    nama: ensureColumn(['nama', 'nama_peserta'], 'Nama', 2),
+    token: ensureColumn(['token'], 'Token', 3),
+    idTes: ensureColumn(['id_tes', 'kode_tes', 'id'], 'ID_Tes', 4),
+    namaTes: ensureColumn(['nama_tes', 'tes'], 'Nama_Tes', 5),
+    pindahTab: ensureColumn(['pindah_tab', 'pelanggaran_tab', 'tab'], 'Pindah_Tab', 6),
+    linkFoto: ensureColumn(['link_bukti_drive', 'link_foto', 'foto', 'snapshot', 'bukti'], 'Link_Bukti_Drive', 7),
+    tolehWajah: ensureColumn(['toleh_wajah', 'pelanggaran_wajah', 'wajah'], 'Toleh_Wajah', -1),
+    totalPelanggaran: ensureColumn(['total_pelanggaran'], 'Total_Pelanggaran', -1),
+    rincian: ensureColumn(['rincian_pelanggaran', 'rincian'], 'Rincian_Pelanggaran', -1),
+    jumlahFoto: ensureColumn(['jumlah_foto', 'jumlah_bukti_foto'], 'Jumlah_Foto', -1),
+  };
+
+  return {
+    sheet: sheet,
+    cols: cols,
+    totalCols: headers.length,
+  };
+}
+
+function isRecentDuplicateLog_(sheet, cols, nama, token, idTes) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return false;
+
+  const startRow = Math.max(2, lastRow - 30);
+  const numRows = lastRow - startRow + 1;
+  const maxCol = Math.max(cols.waktu, cols.nama, cols.token, cols.idTes) + 1;
+  const rows = sheet.getRange(startRow, 1, numRows, maxCol).getValues();
+  const nowMs = Date.now();
+  const targetNama = normalizeText_(nama);
+
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const rowWaktu = rows[i][cols.waktu];
+    const rowNama = normalizeText_(rows[i][cols.nama]);
+    const rowToken = String(rows[i][cols.token] || '').trim().toUpperCase();
+    const rowIdTes = String(rows[i][cols.idTes] || '').trim().toUpperCase();
+
+    if (rowNama === targetNama && rowToken === token && rowIdTes === idTes) {
+      const rowTimeMs = rowWaktu instanceof Date ? rowWaktu.getTime() : Date.parse(String(rowWaktu));
+      if (!isNaN(rowTimeMs) && Math.abs(nowMs - rowTimeMs) <= 120000) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function readMasterPegawai_(ss) {
+  const sheet = getPegawaiSheet_(ss);
+  if (!sheet) return [];
+
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 2) return [];
+
+  const headers = values[0].map(function (h) { return normalizeText_(h); });
+  const colNama = findCol_(headers, ['nama_pegawai', 'nama lengkap', 'nama_lengkap', 'nama', 'pegawai'], 0);
+  const colUnit = findCol_(headers, ['unit_kerja', 'unit kerja', 'unit', 'divisi', 'bagian'], 1);
+  const colPass = findCol_(headers, ['password', 'pass', 'sandi', 'kata sandi', 'pin'], 2);
+
+  const result = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const nama = String(row[colNama] || '').trim();
+    if (!nama) continue;
+    result.push({
+      nama: nama,
+      unit: String(row[colUnit] || '').trim(),
+      password: String(row[colPass] || '').trim(),
+    });
+  }
+  return result;
+}
+
+function readMasterTes_(ss) {
+  const sheet = getTesSheet_(ss);
+  if (!sheet) return [];
+
+  const range = sheet.getDataRange();
+  const values = range.getValues();
+  const richTexts = range.getRichTextValues();
+  if (values.length < 2) return [];
+
+  const headers = values[0].map(function (h) { return normalizeText_(h); });
+  const colId = findCol_(headers, ['id_tes', 'kode_tes', 'id', 'kode'], 0);
+  const colNama = findCol_(headers, ['nama_tes', 'nama', 'judul'], 1);
+  const colLink = findCol_(headers, ['link_form', 'link', 'url'], 2);
+  const colDurasi = findCol_(headers, ['durasi', 'waktu', 'menit'], 3);
+  const colTarget = findCol_(headers, ['target', 'peserta', 'kategori'], 4);
+  const colStatus = findCol_(headers, ['status', 'aktif'], 5);
+
+  const result = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const id = String(row[colId] || '').trim().toUpperCase();
+    const nama = String(row[colNama] || '').trim();
+    if (!id || !nama) continue;
+
+    if (colStatus >= 0 && colStatus < row.length) {
+      const st = normalizeText_(row[colStatus]);
+      if (st === 'nonaktif' || st === 'tidak aktif' || st === 'arsip') continue;
+    }
+
+    let link = String(row[colLink] || '').trim();
+    const rt = richTexts[i] && richTexts[i][colLink] ? richTexts[i][colLink] : null;
+    if (rt) {
+      const directUrl = rt.getLinkUrl();
+      if (directUrl) {
+        link = directUrl;
+      } else {
+        const runs = rt.getRuns();
+        for (let r = 0; r < runs.length; r++) {
+          const runUrl = runs[r].getLinkUrl();
+          if (runUrl) {
+            link = runUrl;
+            break;
+          }
+        }
+      }
+    }
+
+    const durasi = Number(row[colDurasi]) > 0 ? Number(row[colDurasi]) : 30;
+    const target = String(row[colTarget] || 'Semua').trim() || 'Semua';
+
+    result.push({
+      id: id,
+      nama: nama,
+      link: link,
+      durasi: durasi,
+      target: target,
+    });
+  }
+  return result;
+}
+
+function getCompletedTestsForPegawai_(ss, namaPegawai) {
+  const fromLog = getCompletedTestsFromLog_(ss, namaPegawai, '');
+  const fromCleansing = getCompletedTestsFromCleansing_(ss, namaPegawai);
+  const unique = {};
+  fromLog.concat(fromCleansing).forEach(function (id) {
+    if (id) unique[id.toUpperCase()] = true;
+  });
+  return Object.keys(unique);
+}
+
+function getCompletedTestsFromLog_(ss, nama, token) {
+  const sheet = getLogSheet_(ss);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0].map(function (h) { return normalizeText_(h); });
+  const colNama = findCol_(headers, ['nama', 'nama_peserta'], 2);
+  const colToken = findCol_(headers, ['token'], 3);
+  const colIdTes = findCol_(headers, ['id_tes', 'kode_tes', 'id'], 4);
+
+  const targetNama = normalizeText_(nama);
+  const targetToken = String(token || '').trim().toUpperCase();
+  const done = {};
+
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const rowId = String(row[colIdTes] || '').trim().toUpperCase();
+    if (!rowId) continue;
+
+    if (targetToken) {
+      const rowToken = String(row[colToken] || '').trim().toUpperCase();
+      if (rowToken === targetToken) done[rowId] = true;
+    } else if (targetNama) {
+      const rowNama = normalizeText_(row[colNama]);
+      if (rowNama === targetNama) done[rowId] = true;
+    }
+  }
+  return Object.keys(done);
+}
+
+function getCompletedTestsFromCleansing_(ss, namaPegawai) {
+  const sheet = getCleansingSheet_(ss);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+
+  const masterPegawaiTests = readMasterTes_(ss).filter(function (t) {
+    const tg = normalizeText_(t.target);
+    return tg === 'pegawai' || tg === 'semua' || (tg.indexOf('pegawai') >= 0 && tg.indexOf('calon') < 0);
+  });
+
+  const values = sheet.getDataRange().getValues();
+  const targetFull = normalizeNameForMatch_(namaPegawai);
+  const targetBase = extractBaseName_(namaPegawai);
+  const done = {};
+
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const rowNameRaw = String(row[0] || '').trim();
+    if (!rowNameRaw) continue;
+
+    const isMatch =
+      normalizeNameForMatch_(rowNameRaw) === targetFull ||
+      (targetBase && extractBaseName_(rowNameRaw) === targetBase);
+
+    if (!isMatch) continue;
+
+    for (let c = 1; c <= 6 && c < row.length; c++) {
+      if (normalizeText_(row[c]) === 'sudah' && masterPegawaiTests[c - 1]) {
+        done[masterPegawaiTests[c - 1].id] = true;
+      }
+    }
+  }
+  return Object.keys(done);
+}
+
+/* ========================= UTILITIES ========================= */
+
+function createUniqueToken_(existingMap) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 50; attempt++) {
+    let code = 'AA-';
+    for (let i = 0; i < 5; i++) {
+      code += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    if (!existingMap[code]) return code;
+  }
+  return 'AA-' + String(Date.now()).slice(-6);
+}
+
+function parseTestList_(val) {
+  if (!val) return [];
+  return String(val)
+    .split(/[,;|]+/)
+    .map(function (s) { return s.trim().toUpperCase(); })
+    .filter(Boolean);
+}
+
+function findCol_(headers, candidates, fallbackIdx) {
+  // 1. Kecocokan persis
+  for (let i = 0; i < candidates.length; i++) {
+    const exactIdx = headers.indexOf(candidates[i]);
+    if (exactIdx >= 0) return exactIdx;
+  }
+  // 2. Kecocokan sebagian (misal "Nama Lengkap" cocok dengan "nama")
+  for (let i = 0; i < candidates.length; i++) {
+    for (let h = 0; h < headers.length; h++) {
+      if (headers[h] && headers[h].indexOf(candidates[i]) >= 0) {
+        return h;
+      }
+    }
+  }
+  return fallbackIdx;
+}
+
+function normalizeText_(val) {
+  return String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeNameForMatch_(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractBaseName_(name) {
+  const beforeComma = String(name || '').split(',')[0] || '';
+  return normalizeNameForMatch_(beforeComma)
+    .replace(/^(dr|h|hj|kh|ust|ustadz|ustadzah)\s+/i, '')
+    .trim();
+}
+
+function jsonResponse_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
+    ContentService.MimeType.JSON
+  );
+}

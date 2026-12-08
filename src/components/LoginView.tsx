@@ -24,7 +24,7 @@ interface LoginViewProps {
   isLoadingData: boolean;
   loadError: string | null;
   onRetryLoad: () => void;
-  onLoginSuccess: (session: UserSession) => void;
+  onLoginSuccess: (session: UserSession, verifiedSecret?: string) => void;
 }
 
 type LoginTab = 'pegawai' | 'calon';
@@ -140,7 +140,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         password,
         exactMatch.unit
       );
-      onLoginSuccess(session);
+      onLoginSuccess(session, password);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Gagal masuk ke akun pegawai.'

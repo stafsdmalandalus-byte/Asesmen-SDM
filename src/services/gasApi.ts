@@ -1,4 +1,7 @@
 import type {
+  AdminCalonTokenEntry,
+  AdminLaporanResponse,
+  AdminLogEntry,
   GenerateTokenPayload,
   GenerateTokenResult,
   InitialDataResponse,
@@ -317,3 +320,93 @@ export async function cekStatusPegawai(nama: string): Promise<string[]> {
   const data = (res.data ?? res) as RawGasResponse;
   return parseTestCodeList(data.tes_selesai ?? res.tes_selesai);
 }
+
+function normalizeAdminLogs(raw: unknown): AdminLogEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => {
+      const obj = (item ?? {}) as Record<string, unknown>;
+      const pindahTab = Number(obj.pindah_tab ?? 0) || 0;
+      const tolehWajah = Number(obj.toleh_wajah ?? obj.pelanggaran_wajah ?? 0) || 0;
+      const totalPelanggaran =
+        obj.total_pelanggaran !== undefined && obj.total_pelanggaran !== ''
+          ? Number(obj.total_pelanggaran) || 0
+          : Math.max(pindahTab, pindahTab + tolehWajah);
+
+      return {
+        waktu: String(obj.waktu ?? '').trim(),
+        tipe: String(obj.tipe ?? '').trim(),
+        nama: String(obj.nama ?? '').trim(),
+        token: String(obj.token ?? '').trim().toUpperCase(),
+        id_tes: String(obj.id_tes ?? '').trim().toUpperCase(),
+        nama_tes: String(obj.nama_tes ?? '').trim(),
+        pindah_tab: pindahTab,
+        toleh_wajah: tolehWajah,
+        total_pelanggaran: totalPelanggaran,
+        rincian_pelanggaran: String(obj.rincian_pelanggaran ?? '').trim(),
+        jumlah_foto: Number(obj.jumlah_foto ?? 0) || 0,
+        link_bukti: String(obj.link_bukti ?? obj.link_bukti_drive ?? '').trim(),
+      };
+    })
+    .filter((entry) => entry.nama.length > 0 && entry.id_tes.length > 0);
+}
+
+function normalizeAdminCalonTokens(raw: unknown): AdminCalonTokenEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => {
+      const obj = (item ?? {}) as Record<string, unknown>;
+      return {
+        token: String(obj.token ?? '').trim().toUpperCase(),
+        nama_calon: String(obj.nama_calon ?? obj.nama ?? '').trim(),
+        posisi: String(obj.posisi ?? obj.jabatan ?? '').trim(),
+        tes_ditugaskan: parseTestCodeList(obj.tes_ditugaskan),
+        status: String(obj.status ?? 'Aktif').trim() || 'Aktif',
+        waktu_dibuat: String(obj.waktu_dibuat ?? '').trim(),
+        admin_pembuat: String(obj.admin_pembuat ?? '').trim(),
+      };
+    })
+    .filter((entry) => entry.token.length > 0);
+}
+
+export async function fetchAdminLaporan(payload: {
+  nama_admin: string;
+  pin: string;
+}): Promise<AdminLaporanResponse> {
+  const res = await postToGas({
+    action: 'getAdminLaporan',
+    nama_admin: payload.nama_admin,
+    pin: payload.pin,
+  });
+
+  if (!isGasSuccess(res)) {
+    const errText = extractGasError(res, 'Gagal memuat laporan admin dari server.');
+    const isMissingAction =
+      errText.toLowerCase().includes('action tidak dikenali') ||
+      errText.toLowerCase().includes('getadminlaporan');
+
+    if (isMissingAction) {
+      return {
+        logs: [],
+        calon_tokens: [],
+        fetchedAt: new Date().toISOString(),
+        isLiveFromGas: false,
+        needsGasUpdate: true,
+        notice:
+          'Kode Apps Script belum memiliki action getAdminLaporan. Data Pegawai tetap tampil dari rekap cleansing; perbarui Code.gs untuk memuat log pengawasan & data Calon Pegawai secara real-time.',
+      };
+    }
+
+    throw new Error(errText);
+  }
+
+  const data = (res.data ?? res) as RawGasResponse;
+  return {
+    logs: normalizeAdminLogs(data.logs ?? res.logs),
+    calon_tokens: normalizeAdminCalonTokens(data.calon_tokens ?? res.calon_tokens),
+    fetchedAt: new Date().toISOString(),
+    isLiveFromGas: true,
+    needsGasUpdate: false,
+  };
+}
+
